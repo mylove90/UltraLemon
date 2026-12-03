@@ -20,7 +20,8 @@ CLANG_TRIPLE  := aarch64-linux-gnu-
 CROSS_COMPILE := aarch64-linux-gnu-
 LLVM          := 1
 
-EXTRA_CFLAGS  := \
+# kbuild honours ccflags-y for out-of-tree modules on 6.x (EXTRA_CFLAGS is deprecated)
+ccflags-y := \
   --target=aarch64-linux-gnu \
   -fno-sanitize=shadow-call-stack \
   -Wno-unused-variable \
@@ -44,7 +45,7 @@ all:
 	  CROSS_COMPILE=$(CROSS_COMPILE) \
 	  LLVM=1 \
 	  LLVM_IAS=1 \
-	  EXTRA_CFLAGS="$(EXTRA_CFLAGS)" \
+	  ccflags-y="$(ccflags-y)" \
 	  modules
 	@if [ -x "$(CLANG_PATH)/llvm-strip" ]; then \
 		$(CLANG_PATH)/llvm-strip --strip-debug overclock_mt6789.ko; \

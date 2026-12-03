@@ -17,6 +17,7 @@
 #include <linux/pm_qos.h>
 #include <linux/kthread.h>
 #include <linux/energy_model.h>
+#include <linux/rcupdate.h>
 #include <linux/kobject.h>
 #include <linux/sysfs.h>
 #include <linux/platform_device.h>
@@ -71,7 +72,8 @@ enum gpufreq_posdiv {
 	POSDIV_POWER_8  = 3,
 	POSDIV_POWER_16 = 4,
 };
-enum gpufreq_target { TARGET_STACK = 0, TARGET_GPU = 1, TARGET_DEFAULT = 2 };
+/* matches v2_legacy/include/gpufreq_v2_legacy.h (6.12): DEFAULT=0, GPU=1, STACK=2 */
+enum gpufreq_target { TARGET_DEFAULT = 0, TARGET_GPU = 1, TARGET_STACK = 2 };
 
 struct gpufreq_opp_info {
 	unsigned int        freq;
@@ -498,11 +500,14 @@ enum {
 	REG_ARRAY_SIZE,
 };
 
+/* Mirrors struct cpufreq_mtk in 6.12 mediatek-cpufreq-hw_main.c (A155F). */
 struct cpufreq_mtk_mirror {
 	struct cpufreq_frequency_table *table;
 	void __iomem *reg_bases[REG_ARRAY_SIZE];
 	int nr_opp;
+	unsigned int last_index;
 	cpumask_t related_cpus;
+	long sb_ch;
 };
 
 /*
@@ -789,18 +794,26 @@ static int quiesce_off_idx0(struct cpufreq_policy *policy, struct cpufreq_mtk_mi
 static int patch_em_table(unsigned int rep_cpu, unsigned int use_khz)
 {
 	struct em_perf_domain *pd;
+	struct em_perf_table *tbl;
 	struct em_perf_state *top;
+	int ret = 0;
 
 	pd = em_cpu_get(rep_cpu);
-	if (!pd || !pd->table || !pd->nr_perf_states)
+	if (!pd || !pd->nr_perf_states)
 		return -ENODEV;
 
-	top = &pd->table[pd->nr_perf_states - 1];
-	if (top->frequency == use_khz)
-		return 0;
-
-	top->frequency = use_khz;
-	return 0;
+	/* 6.12: states live in an RCU-managed em_perf_table, not pd->table */
+	rcu_read_lock();
+	tbl = rcu_dereference(pd->em_table);
+	if (!tbl) {
+		ret = -ENODEV;
+	} else {
+		top = &tbl->state[pd->nr_perf_states - 1];
+		if (top->frequency != use_khz)
+			top->frequency = use_khz;
+	}
+	rcu_read_unlock();
+	return ret;
 }
 
 static int patch_cluster_idx0(unsigned int rep_cpu, unsigned int target_khz,
@@ -1950,9 +1963,14 @@ static int __init oc_mt6789_init(void)
 	addr = resolve_ksym("kallsyms_lookup_name");
 	if (addr) {
 		sym_kallsyms_lookup_name = (fn_kallsyms_lookup_name_t)addr;
-		addr = sym_kallsyms_lookup_name("mtk_fh_set_rate");
+		/*
+		 * 6.12: two symbols share this name. fhctl.ko has the static function
+		 * (type 't'); clk_common.ko has a static function-POINTER variable
+		 * (type 'b'). A bare lookup can return the variable and calling it
+		 * crashes. Qualify with the module name so only the function matches.
+		 */
+		addr = sym_kallsyms_lookup_name("fhctl:mtk_fh_set_rate");
 		if (addr)
-
 			sym_mtk_fh_set_rate = (fn_mtk_fh_set_rate_t)addr;
 		else
 			pr_warn("oc_mt6789: mtk_fh_set_rate not found — GPU PCW change fails safe\n");
@@ -2059,5 +2077,5 @@ module_exit(oc_mt6789_exit);
 
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("Anomali1304");
-MODULE_DESCRIPTION("GPU (working_table) + CPU (cpufreq-hw LUT) OC for MT6789 Helio G99 — POCO M5 rock");
+MODULE_DESCRIPTION("GPU (working_table) + CPU (cpufreq-hw LUT) OC for MT6789 Helio G99 — port for Linux 6.12 (UNTESTED)");
 MODULE_VERSION("1.0.0");

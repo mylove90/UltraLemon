@@ -1,31 +1,72 @@
-name: Build
+name: Build (Galaxy A15 / One UI 9 / Linux 6.12)
+
+# Builds overclock_mt6789.ko against the GKI android16-6.12 kernel using the
+# phone's own /proc/config.gz (config/a155f_6.12.69.config), then forces the
+# vermagic release string to match the phone's `uname -r` so insmod accepts it.
 
 on:
   push:
-    branches: [main, master, cpu-policy-auto-rep]
+    branches: ['**']
     paths:
       - 'overclock_mt6789.c'
       - 'Makefile'
+      - 'config/**'
       - '.github/workflows/build.yml'
   pull_request:
     paths:
       - 'overclock_mt6789.c'
       - 'Makefile'
+      - 'config/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
+    inputs:
+      kernel_release:
+        description: "Exact `uname -r` of the phone (becomes the module vermagic)"
+        required: false
+        default: "6.12.69-android16-6-abA155FXXUCFZJ4-4k"
+      manifest_branch:
+        description: "AOSP kernel manifest branch"
+        required: false
+        default: "common-android16-6.12"
+      clang_version:
+        description: "AOSP prebuilt clang dir name (phone kernel: r536225)"
+        required: false
+        default: "r536225"
+      refresh_symvers:
+        description: "Ignore the cached Module.symvers and rebuild vmlinux (slow)"
+        type: boolean
+        required: false
+        default: false
 
 env:
   GKI_MANIFEST_URL: https://android.googlesource.com/kernel/manifest
-  GKI_MANIFEST_BRANCH: common-android12-5.10-lts
+  GKI_MANIFEST_BRANCH: ${{ inputs.manifest_branch || 'common-android16-6.12' }}
+  KERNEL_RELEASE: ${{ inputs.kernel_release || '6.12.69-android16-6-abA155FXXUCFZJ4-4k' }}
+  CLANG_VERSION: ${{ inputs.clang_version || 'r536225' }}
+  KERNEL_CONFIG: config/a155f_6.12.69.config
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 300
     steps:
       - name: Checkout overclock_mt6789
         uses: actions/checkout@v4
         with:
           path: overclock_mt6789
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev libdw-dev libncurses-dev \
+            dwarves lz4 zstd cpio rsync python3 binutils
 
       - name: Install repo tool
         run: |
@@ -33,7 +74,7 @@ jobs:
           chmod +x /tmp/repo
           sudo mv /tmp/repo /usr/local/bin/repo
 
-      - name: Sync GKI common kernel
+      - name: Sync GKI common kernel + prebuilts
         run: |
           mkdir -p ~/OSS && cd ~/OSS
           git config --global user.email "ci@example.com"
@@ -42,69 +83,103 @@ jobs:
             -u "$GKI_MANIFEST_URL" -b "$GKI_MANIFEST_BRANCH" \
             --repo-rev=main --depth=1
           repo sync -j"$(nproc)" --no-tags --no-clone-bundle --current-branch -f
+          ls ~/OSS
+          grep -m1 -E '^(VERSION|PATCHLEVEL|SUBLEVEL) ' ~/OSS/common/Makefile || true
+          head -5 ~/OSS/common/Makefile
 
-      - name: Find the plain GKI build config
-        id: bconfig
+      - name: Locate clang prebuilt
+        run: |
+          CLANG_DIR=$(find "$HOME/OSS/prebuilts" -maxdepth 6 -type d \
+            -name "clang-${CLANG_VERSION}" -path "*linux-x86*" 2>/dev/null | head -1)
+          if [ -z "$CLANG_DIR" ]; then
+            echo "Available clang dirs:"
+            find "$HOME/OSS/prebuilts" -maxdepth 6 -type d -name 'clang-r*' -path '*linux-x86*' 2>/dev/null | sort -V || true
+            CLANG_DIR=$(find "$HOME/OSS/prebuilts" -maxdepth 6 -type d -name 'clang-r*' -path '*linux-x86*' 2>/dev/null | sort -V | tail -1)
+            echo "::warning::clang-${CLANG_VERSION} not found in this manifest; falling back to $CLANG_DIR. The phone kernel used r536225; the module may still load but check vermagic/dmesg."
+          fi
+          [ -x "$CLANG_DIR/bin/clang" ] || { echo "::error::No usable clang under $CLANG_DIR"; exit 1; }
+          echo "CLANG_BIN=$CLANG_DIR/bin" >> "$GITHUB_ENV"
+          echo "PATH=$CLANG_DIR/bin:$PATH" >> "$GITHUB_ENV"
+          "$CLANG_DIR/bin/clang" --version | head -1
+
+      - name: Restore cached Module.symvers
+        id: symvers
+        if: ${{ !(inputs.refresh_symvers) }}
+        uses: actions/cache@v4
+        with:
+          path: ~/symvers
+          key: symvers-${{ env.GKI_MANIFEST_BRANCH }}-${{ hashFiles('overclock_mt6789/config/*.config') }}-v1
+
+      - name: Configure kernel from the phone's config
         run: |
           cd ~/OSS/common
-          # The plain (non-vendor) GKI aarch64 config name has varied slightly
-          # across branches historically (e.g. build.config.gki.aarch64).
-          # List what this branch actually ships so a failure here is loud
-          # and obvious instead of silently building the wrong target.
-          ls build.config*
-          CANDIDATE=$(ls build.config.gki.aarch64 2>/dev/null || ls build.config.gki_kernel.aarch64 2>/dev/null || true)
-          if [ -z "$CANDIDATE" ]; then
-            echo "::error::Could not find a plain GKI aarch64 build.config in common/. See the build.config* listing above and update this workflow with the correct filename."
-            exit 1
-          fi
-          echo "config=$CANDIDATE" >> "$GITHUB_OUTPUT"
+          cp "$GITHUB_WORKSPACE/overclock_mt6789/$KERNEL_CONFIG" .config
+          # CI-only tweaks. None of these change exported-symbol CRCs or
+          # vermagic; they just avoid needing Samsung/Kleaf-only inputs.
+          scripts/config --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES \
+            --disable RUST --disable TRIM_UNUSED_KSYMS --set-str UNUSED_KSYMS_WHITELIST "" \
+            --disable MODULE_SIG --disable MODULE_SIG_FORCE --set-str LOCALVERSION "-4k"
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          for k in CONFIG_MODVERSIONS CONFIG_CFI_CLANG CONFIG_GENDWARFKSYMS CONFIG_KPROBES CONFIG_PREEMPT CONFIG_MODULE_UNLOAD; do
+            grep -E "^$k=" .config || echo "::warning::$k not enabled after olddefconfig"
+          done
 
-      - name: Prepare kernel tree (modules_prepare, no vmlinux/LTO build)
+      - name: Build vmlinux to obtain Module.symvers (slow, cached afterwards)
+        if: ${{ steps.symvers.outputs.cache-hit != 'true' }}
         run: |
           cd ~/OSS/common
-          CLANG_PREBUILT_BIN=$(grep -E '^CLANG_PREBUILT_BIN=' build.config.common | cut -d= -f2)
-          echo "Resolved CLANG_PREBUILT_BIN: '$CLANG_PREBUILT_BIN'"
-          if [ -z "$CLANG_PREBUILT_BIN" ] || [ ! -d "$HOME/OSS/$CLANG_PREBUILT_BIN" ]; then
-            echo "::error::CLANG_PREBUILT_BIN not found in build.config.common, or the resolved directory doesn't exist."
-            echo "build.config.common contents (Clang-related lines):"
-            grep -i clang build.config.common || true
-            echo "Actual prebuilt clang dirs on disk:"
-            find "$HOME/OSS/prebuilts-master/clang" -maxdepth 3 -type d 2>/dev/null || find "$HOME/OSS" -maxdepth 4 -iname "clang-r*" 2>/dev/null || true
-            exit 1
-          fi
-          export PATH="$HOME/OSS/$CLANG_PREBUILT_BIN:$PATH"
-          echo "Using clang: $(which clang)"
-          clang --version
-          MAKE_TOOLCHAIN_ARGS="ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-gnu- LLVM=1 LLVM_IAS=1"
-          # gki_defconfig is the standard GKI aarch64 defconfig target name.
-          # If this branch names it differently, list what's available so the
-          # failure is loud and obvious instead of silently building nothing.
-          # No O=out: our own Makefile expects KDIR itself to be the built
-          # tree (.config, Module.symvers, include/generated all in-tree).
-          if ! make $MAKE_TOOLCHAIN_ARGS gki_defconfig; then
-            echo "::error::gki_defconfig target not found. Available configs:"
-            ls arch/arm64/configs/
-            exit 1
-          fi
-          make $MAKE_TOOLCHAIN_ARGS -j"$(nproc)" modules_prepare
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" vmlinux
+          mkdir -p ~/symvers
+          if [ -f Module.symvers ]; then cp Module.symvers ~/symvers/Module.symvers
+          elif [ -f vmlinux.symvers ]; then cp vmlinux.symvers ~/symvers/Module.symvers
+          else echo "::error::No Module.symvers/vmlinux.symvers produced"; exit 1; fi
+          wc -l ~/symvers/Module.symvers
+
+      - name: modules_prepare + install Module.symvers
+        run: |
+          cd ~/OSS/common
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" modules_prepare
+          cp ~/symvers/Module.symvers Module.symvers
+          for s in register_kprobe register_kretprobe em_cpu_get cpufreq_cpu_get; do
+            grep -P "\t$s\t" Module.symvers || echo "::warning::$s missing from Module.symvers"
+          done
+
+      - name: Force vermagic release to the phone's uname -r
+        run: |
+          cd ~/OSS/common
+          echo "Tree built as: $(cat include/config/kernel.release)"
+          printf '%s\n' "$KERNEL_RELEASE" > include/config/kernel.release
+          printf '#define UTS_RELEASE "%s"\n' "$KERNEL_RELEASE" > include/generated/utsrelease.h
+          cat include/generated/utsrelease.h
 
       - name: check-clang
         working-directory: overclock_mt6789
-        run: make check-clang WORKSPACE="$HOME/OSS" KDIR="$HOME/OSS/common"
+        run: make check-clang WORKSPACE="$HOME/OSS" KDIR="$HOME/OSS/common" CLANG_PATH="$CLANG_BIN"
 
       - name: Build module
         working-directory: overclock_mt6789
-        run: make WORKSPACE="$HOME/OSS" KDIR="$HOME/OSS/common"
+        run: make WORKSPACE="$HOME/OSS" KDIR="$HOME/OSS/common" CLANG_PATH="$CLANG_BIN"
 
       - name: Verify output
         working-directory: overclock_mt6789
         run: |
           test -f overclock_mt6789.ko
           ls -lh overclock_mt6789.ko
-          strings overclock_mt6789.ko | grep '^vermagic='
+          VM=$(strings overclock_mt6789.ko | grep '^vermagic=' | head -1)
+          echo "$VM" | tee build-info.txt
+          echo "expected release: $KERNEL_RELEASE" | tee -a build-info.txt
+          case "$VM" in
+            "vermagic=$KERNEL_RELEASE "*) echo "vermagic release matches the phone." ;;
+            *) echo "::error::vermagic does not start with the phone's uname -r; insmod will reject this module."; exit 1 ;;
+          esac
+          echo "Compare the flags after the release with a stock module on the phone:"
+          echo "  strings /vendor_dlkm/lib/modules/*.ko | grep -m1 '^vermagic='"
+          modinfo overclock_mt6789.ko 2>/dev/null | head -20 || true
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: overclock_mt6789.ko
-          path: overclock_mt6789/overclock_mt6789.ko
+          name: overclock_mt6789-ko
+          path: |
+            overclock_mt6789/overclock_mt6789.ko
+            overclock_mt6789/build-info.txt
