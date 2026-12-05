@@ -500,14 +500,29 @@ enum {
 	REG_ARRAY_SIZE,
 };
 
-/* Mirrors struct cpufreq_mtk in 6.12 mediatek-cpufreq-hw_main.c (A155F). */
+/*
+ * Mirrors struct mtk_cpufreq_data in Samsung's real SM-A155F 6.12 source
+ * (drivers/cpufreq/mediatek-cpufreq-hw.c, confirmed from kernel source dump).
+ * The earlier version of this struct (adapted from upstream AOSP's newer
+ * fdvfs-capable driver) had the WRONG tail: it put nr_opp right after
+ * reg_bases[] and invented last_index/related_cpus/sb_ch fields that do not
+ * exist in Samsung's actual driver. reg_bases[] itself was always at the
+ * right offset (hence CPU writes never crashed), but c->nr_opp was silently
+ * reading the low 32 bits of the real struct's `res` pointer instead of the
+ * real opp count -- garbage data feeding the >=4 OPP voltage-slope branch.
+ * Samsung's driver also never reads/writes a voltage field anywhere in the
+ * LUT row (only LUT_FREQ, bits 11:0); LUT_VOLT (bits 28:12) is this module's
+ * own, UNVERIFIED addition carried over from the 5.10-era original. Treat
+ * cpu_volt_follow as unverified on this struct until confirmed against a
+ * real voltage/regulator trace -- it may be writing into bits that mean
+ * something other than voltage on this SoC/kernel combination.
+ */
 struct cpufreq_mtk_mirror {
 	struct cpufreq_frequency_table *table;
 	void __iomem *reg_bases[REG_ARRAY_SIZE];
+	struct resource *res;
+	void __iomem *base;
 	int nr_opp;
-	unsigned int last_index;
-	cpumask_t related_cpus;
-	long sb_ch;
 };
 
 /*
@@ -998,7 +1013,7 @@ static int cpu_oc_apply_set(const char *val, const struct kernel_param *kp)
 		i = 0;
 
 		/* Parse and validate the entire list before touching any policy. */
-		strlcpy(targets, cpu_policy_targets_khz, sizeof(targets));
+		strscpy(targets, cpu_policy_targets_khz, sizeof(targets));
 		cursor = targets;
 		while ((token = strsep(&cursor, ",")) != NULL) {
 			if (i >= cpu_policy_count || kstrtouint(strim(token), 10, &parsed[i])) {

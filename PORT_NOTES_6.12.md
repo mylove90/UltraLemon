@@ -29,3 +29,57 @@ the uname -r string / manifest branch / clang, or to force-refresh the cache.
 The build tree is AOSP android16-6.12 + the phone's own config (config/a155f_6.12.69.config);
 vermagic is forced to the phone's `uname -r`. If insmod says "disagrees about version of
 symbol X", Samsung's kernel differs from AOSP for that symbol: send me the dmesg line.
+
+6. strlcpy() removed from the kernel in 6.8+ -> replaced with strscpy() (CI compile error).
+
+## Update from Samsung's real downstream source (a15_kernel_files_v2.zip)
+
+7. **cpufreq_mtk_mirror struct was wrong, now fixed.** Samsung's actual
+   drivers/cpufreq/mediatek-cpufreq-hw.c (SM-A155F, matches mainline almost
+   verbatim) defines:
+     struct mtk_cpufreq_data {
+         struct cpufreq_frequency_table *table;
+         void __iomem *reg_bases[REG_ARRAY_SIZE];   /* 6 entries, 0x0/0x84/0x88/0x8c/0x90/0x110 */
+         struct resource *res;
+         void __iomem *base;
+         int nr_opp;
+     };
+   Our previous struct (adapted from AOSP's newer fdvfs driver) put `nr_opp`
+   right after reg_bases[] and invented last_index/related_cpus/sb_ch, which
+   don't exist here. reg_bases[] itself was always correctly placed (2nd
+   field in both versions), so CPU register reads/writes never hit garbage
+   memory and never crashed -- but c->nr_opp was silently reading the low 32
+   bits of the real struct's `res` kernel pointer instead of the real OPP
+   count. This feeds the `c->nr_opp >= 4` branch in patch_cluster_idx0()
+   that decides whether to derive voltage from the LUT's own slope; with a
+   garbage nr_opp that branch's outcome was unreliable. Fixed: struct now
+   matches Samsung's real layout exactly.
+
+8. **LUT_VOLT (bits 28:12) is NOT present in Samsung's real driver at all.**
+   It only ever reads/writes LUT_FREQ (bits 11:0) from the 32-bit LUT row;
+   there is no voltage field read anywhere in mediatek-cpufreq-hw.c. This
+   module's LUT_VOLT field and the whole cpu_volt_follow feature are an
+   UNVERIFIED carry-over from the original 5.10-era module and may be
+   writing into bits that don't mean "voltage" at all on this SoC/kernel.
+   It hasn't crashed the device so far, but that's not the same as being
+   confirmed correct -- recommend setting CPU_VOLT_FOLLOW=0 until this is
+   checked against a real voltage/regulator trace.
+
+9. Newly available for deeper verification (not yet reviewed in depth):
+   full gpufreq v2/v2_legacy + GED + Mali kbase_pm_policy source, and the
+   exact a15 dts variant files. GPU path already matches observed behavior
+   (verify.sh shows a real, working GPU OC), so this is lower priority than
+   item 8 above.
+
+## Separately, from the live debug session (not a source-code bug)
+cpu_oc_result currently reads back exactly stock (little=2000000 big=2200000)
+on the device. Given patch_cluster_idx0()'s own logic, "OK" is printed using
+whatever cpu_*_target_khz module params hold *at that moment* -- it prints
+the pure stock passthrough whenever a target is 0 (restore) rather than
+whatever was last requested. Combined with apply_oc.sh's "already active"
+guard (`grep -q '^OK:' cpu_oc_result`), which treats ANY prior "OK:" --
+including one from a stock/zero-target call -- as "already correctly
+configured" and skips re-applying: if restore_oc.sh (or a zero-target test)
+ever ran after a real OC, apply_oc.sh will not reapply the real profile on
+a later boot. Recommend tightening that guard to also check the actual
+target values, not just the "OK:" prefix.
