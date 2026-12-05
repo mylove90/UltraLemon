@@ -28,3 +28,11 @@ CPU_VOLT_MAX_DELTA_RAW=20000
 CPU_VOLT_ABS_MAX_RAW=112000
 CPU_VOLT_REASSERT=1
 CPU_STATS_REFRESH=1
+
+# DANGEROUS, default 0. CPU_VOLT_FOLLOW above only computes/logs a candidate
+# voltage; it is never written to hardware unless this is also 1. Confirmed
+# by live testing to corrupt CPU LUT row 0 (table read back as empty/nr_opp=0
+# at next boot) in a way that only cleared with a full power-off/power-on,
+# not a warm reboot. Samsung's own driver never writes this field at all --
+# what it actually controls on this firmware is unconfirmed. Leave at 0.
+CPU_VOLT_WRITE_ENABLE=0

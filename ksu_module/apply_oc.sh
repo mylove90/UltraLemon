@@ -62,6 +62,7 @@ if [ "${AUTO_CPU:-1}" = "1" ]; then
         echo "${CPU_VOLT_MAX_DELTA_RAW:-20000}" > "$M/cpu_volt_max_delta_raw"
         echo "${CPU_VOLT_ABS_MAX_RAW:-112000}"  > "$M/cpu_volt_abs_max_raw"
         echo "${CPU_VOLT_REASSERT:-1}"      > "$M/cpu_volt_reassert"
+        echo "${CPU_VOLT_WRITE_ENABLE:-0}"  > "$M/cpu_volt_write_enable"
         echo "$CPU_LITTLE_TARGET_KHZ"       > "$M/cpu_little_target_khz"
         echo "$CPU_BIG_TARGET_KHZ"          > "$M/cpu_big_target_khz"
         echo 1                              > "$M/cpu_oc_apply"

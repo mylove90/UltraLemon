@@ -126,3 +126,44 @@ original successful force-load test -- just left commented out as a
 "only uncomment if needed" template. Uncommented them; kopatch's append_map
 strips '#'-prefixed lines so no format change was needed, just removing
 the leading '#' on those 7 lines.
+
+## CRITICAL: CPU LUT corruption, traced and fixed (2026-12-05)
+
+Live testing confirmed a real, reproducible hardware-state problem: after a
+"hard reboot" (warm reset), `cpu_lut_table` showed nr_opp=0 for BOTH CPU
+domains -- the stock Samsung driver's own probe-time loop genuinely read
+frequency=0 at LUT row 0 (prev_freq starts at 0; a real freq==0 readback at
+i=0 makes it break immediately -- this is not a struct-offset bug, the
+struct was already confirmed correct by this point). A full power-off/
+power-on (not just a reboot) restored a complete, correct stock frequency
+table on both clusters (cpu0: 24 entries to 2000000, cpu6: 16 entries to
+2200000) -- so there was no permanent hardware damage, but something in
+the apply path was corrupting that register in a way a warm reboot alone
+didn't clear.
+
+Root cause: the module writes bits 28:12 of the LUT row as a voltage field
+(LUT_VOLT) that Samsung's real mediatek-cpufreq-hw.c driver never reads or
+writes at all -- this was already flagged as unverified (see item 8
+above), but there are actually TWO separate write paths into those bits:
+1. patch_cluster_idx0()'s one-time apply/restore write.
+2. guardian_reassert_voltage(), run by a background kernel thread every
+   50ms (GUARDIAN_POLL_MS) for as long as any policy is "voltage-active" --
+   this had NO gate tied to cpu_volt_follow being merely advisory; it writes
+   unconditionally whenever cpu_volt_reassert=1 (the config.sh default) and
+   a voltage-follow apply had happened. A background thread poking an
+   unverified register ~20x/second is a far likelier corruption source than
+   a single write.
+
+Fix: added cpu_volt_write_enable (module param, default 0). Both write
+sites now check it; with it off (the new default), only LUT_FREQ bits are
+ever written -- whatever was already in the rest of the register is
+preserved untouched, matching Samsung's own driver's behavior exactly.
+cpu_volt_follow/override_volt still compute and log a candidate voltage for
+visibility; they just no longer reach hardware unless cpu_volt_write_enable
+is explicitly set to 1. Wired into ksu_module/config.sh as
+CPU_VOLT_WRITE_ENABLE=0 and ksu_module/apply_oc.sh.
+
+If you ever want to experiment with the voltage write again, do it
+cautiously and alone (not alongside other changes), and know in advance
+that a full power-off/power-on, not a warm reboot, is the recovery step if
+the LUT table comes back empty again.

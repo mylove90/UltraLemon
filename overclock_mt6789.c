@@ -689,6 +689,18 @@ static const struct kernel_param_ops cpu_prime_target_ops = {
 
 /* Candidate cpufreq-hw LUT voltage; this is not a direct PMIC command. */
 static unsigned int cpu_volt_follow = 1;
+/*
+ * Confirmed by live testing (2026-12): writing LUT_VOLT corrupted CPU LUT
+ * row 0 in a way that survived a warm reboot and only cleared on a full
+ * power-off/power-on. Samsung's real mediatek-cpufreq-hw driver never
+ * reads or writes these bits at all -- what they actually control on this
+ * SoC/kernel combination is unconfirmed. Default is now OFF: a frequency
+ * write preserves whatever was already in those bits unless this is
+ * explicitly set to 1. cpu_volt_follow/override_volt still compute and log
+ * the candidate voltage either way, for visibility, but the MMIO write
+ * itself is gated on this flag.
+ */
+static unsigned int cpu_volt_write_enable;
 static unsigned int cpu_volt_max_delta_raw = CPU_VOLT_DELTA_DEFAULT;
 static unsigned int cpu_volt_abs_max_raw = CPU_VOLT_ABS_DEFAULT;
 static unsigned int cpu_ll_volt_raw;
@@ -733,6 +745,8 @@ static int cpu_policy_index(unsigned int rep_cpu)
 
 module_param(cpu_volt_follow, uint, 0644);
 MODULE_PARM_DESC(cpu_volt_follow, "1=derive idx0 LUT voltage above stock; 0=frequency-only unless explicit voltage is set");
+module_param(cpu_volt_write_enable, uint, 0644);
+MODULE_PARM_DESC(cpu_volt_write_enable, "DANGEROUS, default 0: actually write the computed/override voltage into LUT bits 28:12. Confirmed to corrupt CPU LUT row 0 until a full power-off/power-on on at least one device. Leave at 0 unless you know what those bits do on your exact firmware.");
 module_param(cpu_volt_max_delta_raw, uint, 0644);
 MODULE_PARM_DESC(cpu_volt_max_delta_raw, "Maximum LUT voltage increase over stock, raw mV*100; default +200mV");
 module_param(cpu_volt_abs_max_raw, uint, 0644);
@@ -926,9 +940,22 @@ static int patch_cluster_idx0(unsigned int rep_cpu, unsigned int target_khz,
 	}
 
 	raw = readl_relaxed(c->reg_bases[REG_FREQ_LUT_TABLE]);
-	raw = (raw & ~(LUT_FREQ | LUT_VOLT)) |
-	      FIELD_PREP(LUT_FREQ, use_khz / 1000) |
-	      FIELD_PREP(LUT_VOLT, new_volt);
+	if (cpu_volt_write_enable) {
+		raw = (raw & ~(LUT_FREQ | LUT_VOLT)) |
+		      FIELD_PREP(LUT_FREQ, use_khz / 1000) |
+		      FIELD_PREP(LUT_VOLT, new_volt);
+	} else {
+		/*
+		 * Default, safe path: touch only the frequency bits. Whatever
+		 * was already in the other bits (voltage field or otherwise)
+		 * is preserved exactly as read -- this is what Samsung's own
+		 * driver does, and what cleared a reproducible LUT-row-0
+		 * corruption in testing. new_volt is still computed/logged
+		 * above for visibility; it is just not written to hardware
+		 * unless cpu_volt_write_enable=1.
+		 */
+		raw = (raw & ~LUT_FREQ) | FIELD_PREP(LUT_FREQ, use_khz / 1000);
+	}
 	writel_relaxed(raw, c->reg_bases[REG_FREQ_LUT_TABLE]);
 	if (policy_idx >= 0) {
 		cpu_policy_applied_volt[policy_idx] = new_volt;
@@ -1228,7 +1255,16 @@ static void guardian_reassert_voltage(struct cpufreq_policy *policy,
 	int policy_idx = cpu_policy_index(rep_cpu);
 	u32 raw;
 
-	if (!cpu_volt_reassert || !c)
+	/*
+	 * This runs on a 50ms-period background thread for as long as any
+	 * policy is voltage-active. cpu_volt_write_enable gates it the same
+	 * as the one-time apply write -- a background thread silently
+	 * poking an unverified hardware field dozens of times a second is a
+	 * much likelier source of persistent corruption than a single write,
+	 * so this check matters at least as much as the one in
+	 * patch_cluster_idx0().
+	 */
+	if (!cpu_volt_reassert || !cpu_volt_write_enable || !c)
 		return;
 	if (policy_idx >= 0) {
 		if (!cpu_policy_voltage_active[policy_idx])
