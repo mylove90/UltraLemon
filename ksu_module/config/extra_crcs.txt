@@ -1,0 +1,19 @@
+# Highest-priority CRC overrides.
+#
+# Normal builds should leave this file commented out. config/crcs.txt contains
+# CRCs harvested from the phone's vendor modules, and the kernel build's
+# Module.symvers contains CRCs for vmlinux exports. If a symbol is still
+# reported missing by tools/patch_ko_crc.py --strict, add its correct value
+# here (uncommented) and rebuild.
+#
+# Values below were read from the SM-A155F running kernel during the original
+# force-load experiment. Only uncomment them if Module.symvers does not provide
+# the symbol and the value still matches your target firmware.
+#
+bus_find_device 2e26aecb
+device_match_name 416ddd34
+platform_bus_type 17a5a85a
+register_kprobe cca4d86f
+register_kretprobe 2a38fe47
+unregister_kprobe 1d045bd3
+unregister_kretprobe 3d5e2716

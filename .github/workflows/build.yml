@@ -11,12 +11,14 @@ on:
       - 'overclock_mt6789.c'
       - 'Makefile'
       - 'config/**'
+      - 'ksu_module/**'
       - '.github/workflows/build.yml'
   pull_request:
     paths:
       - 'overclock_mt6789.c'
       - 'Makefile'
       - 'config/**'
+      - 'ksu_module/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
@@ -183,3 +185,37 @@ jobs:
           path: |
             overclock_mt6789/overclock_mt6789.ko
             overclock_mt6789/build-info.txt
+
+      - name: Package KernelSU module (flashable zip)
+        working-directory: overclock_mt6789
+        run: |
+          STAGE=$(mktemp -d)
+          cp -r ksu_module/. "$STAGE"/
+          cp overclock_mt6789.ko "$STAGE"/oc_mt6789.ko
+
+          # module.prop versioning: keep the author's text fields, stamp the
+          # version/versionCode so every CI build is distinguishable and
+          # newer than the last (KernelSU compares versionCode as an int).
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          sed -i "s/^version=.*/version=ci-${SHORT_SHA}/" "$STAGE"/module.prop
+          sed -i "s/^versionCode=.*/versionCode=${GITHUB_RUN_NUMBER}/" "$STAGE"/module.prop
+          cat "$STAGE"/module.prop
+
+          # The repo checkout / this packaging step can both lose the exec
+          # bit (this is exactly the "Missing or non-executable bin/kopatch"
+          # failure from a manually-zipped package) -- set it explicitly
+          # right before zipping, every time, rather than trusting it survived.
+          chmod 0755 "$STAGE"/bin/kopatch "$STAGE"/customize.sh "$STAGE"/service.sh \
+            "$STAGE"/apply_oc.sh "$STAGE"/restore_oc.sh "$STAGE"/verify.sh \
+            "$STAGE"/config/device_profile.sh
+
+          ( cd "$STAGE" && zip -qr "$GITHUB_WORKSPACE/overclock_mt6789/oc_mt6789_a155f_ksu.zip" . -x ".*" )
+
+          echo "Verifying the zip actually stored the executable bit:"
+          python3 -c "import zipfile,sys; z=zipfile.ZipFile('oc_mt6789_a155f_ksu.zip'); m=(z.getinfo('bin/kopatch').external_attr>>16)&0o777; print('bin/kopatch mode in zip:', oct(m)); sys.exit(0 if m&0o111 else 1)"
+
+      - name: Upload KernelSU module artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: oc_mt6789_a155f-ksu-module
+          path: overclock_mt6789/oc_mt6789_a155f_ksu.zip

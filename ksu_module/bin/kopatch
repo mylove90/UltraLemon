@@ -1,0 +1,267 @@
+#!/system/bin/sh
+# On-device ELF CRC patcher for Linux kernel modules.
+# Uses only Android/toybox tools: readelf, od, dd, awk.
+#
+# Usage:
+#   kopatch patch INPUT.ko -o OUTPUT.ko \
+#     [--crc-map FILE] [--module-dir DIR] [--extra-crcs FILE] [--strict]
+
+set -u
+
+TMP=""
+cleanup() {
+    [ -n "$TMP" ] && rm -rf "$TMP"
+}
+trap cleanup EXIT INT TERM
+
+CRCFILE=""
+STRICT=0
+INPUT=""
+OUTPUT=""
+CRC_MAPS=""
+MODULE_DIRS=""
+EXTRA_CRCS=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        patch)
+            shift
+            ;;
+        -o|--output)
+            OUTPUT="$2"
+            shift 2
+            ;;
+        --crc-map)
+            CRC_MAPS="$CRC_MAPS $2"
+            shift 2
+            ;;
+        --module-dir)
+            MODULE_DIRS="$MODULE_DIRS $2"
+            shift 2
+            ;;
+        --extra-crcs)
+            EXTRA_CRCS="$EXTRA_CRCS $2"
+            shift 2
+            ;;
+        --strict)
+            STRICT=1
+            shift
+            ;;
+        -*)
+            echo "unknown option: $1" >&2
+            exit 1
+            ;;
+        *)
+            if [ -z "$INPUT" ]; then
+                INPUT="$1"
+            else
+                echo "unexpected argument: $1" >&2
+                exit 1
+            fi
+            shift
+            ;;
+    esac
+done
+
+if [ -z "$INPUT" ] || [ -z "$OUTPUT" ]; then
+    echo "usage: kopatch patch INPUT.ko -o OUTPUT.ko [--crc-map F] [--module-dir D] [--extra-crcs F] [--strict]" >&2
+    exit 1
+fi
+
+[ -f "$INPUT" ] || { echo "input not found: $INPUT" >&2; exit 1; }
+
+TMP="$(mktemp -d /data/local/tmp/kopatch.XXXXXX)" || exit 1
+CRCFILE="$TMP/crcs.txt"
+: > "$CRCFILE"
+
+elf_section() {
+    readelf -S "$1" 2>/dev/null | awk -v n="$2" '$2 == n { print $5, $6; exit }'
+}
+
+read_u32() {
+    dd if="$1" bs=1 skip="$2" count=4 2>/dev/null | od -An -tu4 | tr -d ' \n'
+}
+
+write_u32() {
+    # file, byte offset, decimal value
+    awk \
+        -v a=$(($3 & 255)) \
+        -v b=$((($3 >> 8) & 255)) \
+        -v c=$((($3 >> 16) & 255)) \
+        -v d=$((($3 >> 24) & 255)) \
+        'BEGIN { printf "%c%c%c%c", a, b, c, d }' |
+        dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+}
+
+write_u64() {
+    write_u32 "$1" "$2" "$3"
+    write_u32 "$1" $(($2 + 4)) 0
+}
+
+names_from_versions() {
+    # od -c prints 16 bytes per line; one __versions entry is 64 bytes.
+    od -An -c -v "$1" | awk '
+    {
+        for (i = 1; i <= NF; i++) a[n++] = $i
+        if (n == 64) {
+            s = ""
+            for (i = 9; i <= 64; i++) {
+                if (a[i-1] !~ /^[A-Za-z0-9_.$]+$/) break
+                s = s a[i-1]
+            }
+            print s
+            n = 0
+        }
+    }'
+}
+
+crcs_from_versions() {
+    # od -tu4 prints 4 u32 per line; the first u32 of each 64-byte entry is
+    # therefore the first number on every fourth line.
+    od -An -tu4 -v "$1" | awk '(NR - 1) % 4 == 0 { print $1 }'
+}
+
+join_name_crc() {
+    awk 'NR == FNR { c[NR] = $1; next } { if ($0 != "") print $0, c[FNR] }' "$1" "$2"
+}
+
+append_map() {
+    map="$1"
+    [ -f "$map" ] || return 0
+    grep -v '^#' "$map" 2>/dev/null | grep -v '^$' 2>/dev/null |
+    while read -r sym val; do
+        [ -n "$sym" ] && [ -n "$val" ] || continue
+        case "$val" in
+            0x*|0X*) val=${val#0x}; val=${val#0X} ;;
+        esac
+        dec=$(printf '%d' "0x$val" 2>/dev/null)
+        [ -n "$dec" ] && printf '%s %s\n' "$sym" "$dec"
+    done >> "$CRCFILE"
+}
+
+harvest_ko() {
+    ko="$1"
+    v=$(elf_section "$ko" __versions || true)
+    if [ -n "$v" ]; then
+        set -- $v
+        voff=$((0x$1))
+        vsize=$((0x$2))
+        if [ "$vsize" -gt 0 ]; then
+            dd if="$ko" bs=1 skip="$voff" count="$vsize" 2>/dev/null > "$TMP/v.bin"
+            crcs_from_versions "$TMP/v.bin" > "$TMP/v.crc"
+            names_from_versions "$TMP/v.bin" > "$TMP/v.name"
+            join_name_crc "$TMP/v.crc" "$TMP/v.name" >> "$CRCFILE"
+        fi
+    fi
+
+    n=$(elf_section "$ko" __version_ext_names || true)
+    c=$(elf_section "$ko" __version_ext_crcs || true)
+    if [ -n "$n" ] && [ -n "$c" ]; then
+        set -- $n
+        noff=$((0x$1))
+        nsize=$((0x$2))
+        set -- $c
+        coff=$((0x$1))
+        csize=$((0x$2))
+        if [ "$nsize" -gt 0 ] && [ "$csize" -gt 0 ]; then
+            dd if="$ko" bs=1 skip="$noff" count="$nsize" 2>/dev/null |
+                tr '\0' '\n' | sed '/^$/d' > "$TMP/e.name"
+            dd if="$ko" bs=1 skip="$coff" count="$csize" 2>/dev/null > "$TMP/e.bin"
+            od -An -tu4 -v "$TMP/e.bin" |
+                awk '{ for (i = 1; i <= NF; i++) print $i }' > "$TMP/e.crc"
+            join_name_crc "$TMP/e.crc" "$TMP/e.name" >> "$CRCFILE"
+        fi
+    fi
+}
+
+lookup_crc() {
+    awk -v n="$1" '$1 == n { v = $2 } END { print v }' "$CRCFILE"
+}
+
+# Bundled CRC map first (lowest priority).
+for map in $CRC_MAPS; do
+    append_map "$map"
+done
+
+# Device-harvested CRCs override the bundled map.
+for dir in $MODULE_DIRS; do
+    if [ -d "$dir" ]; then
+        find "$dir" -type f -name '*.ko' 2>/dev/null | while read -r ko; do
+            harvest_ko "$ko"
+        done
+    fi
+done
+
+# Extra overrides have the highest priority.
+for map in $EXTRA_CRCS; do
+    append_map "$map"
+done
+
+cp "$INPUT" "$OUTPUT" || exit 1
+
+changed=0
+missing=0
+
+vs=$(elf_section "$OUTPUT" __versions || true)
+if [ -n "$vs" ]; then
+    set -- $vs
+    voff=$((0x$1))
+    vsize=$((0x$2))
+    if [ "$vsize" -gt 0 ]; then
+        dd if="$OUTPUT" bs=1 skip="$voff" count="$vsize" 2>/dev/null > "$TMP/tv.bin"
+        names_from_versions "$TMP/tv.bin" > "$TMP/tv.name"
+        i=0
+        while IFS= read -r name; do
+            [ -n "$name" ] || { i=$((i + 1)); continue; }
+            pos=$((voff + i * 64))
+            old=$(read_u32 "$OUTPUT" "$pos")
+            new=$(lookup_crc "$name")
+            if [ -z "$new" ]; then
+                echo "missing CRC: $name" >&2
+                missing=$((missing + 1))
+            elif [ "$old" != "$new" ]; then
+                write_u64 "$OUTPUT" "$pos" "$new"
+                changed=$((changed + 1))
+            fi
+            i=$((i + 1))
+        done < "$TMP/tv.name"
+    fi
+fi
+
+en=$(elf_section "$OUTPUT" __version_ext_names || true)
+ec=$(elf_section "$OUTPUT" __version_ext_crcs || true)
+if [ -n "$en" ] && [ -n "$ec" ]; then
+    set -- $en
+    noff=$((0x$1))
+    nsize=$((0x$2))
+    set -- $ec
+    coff=$((0x$1))
+    csize=$((0x$2))
+    if [ "$nsize" -gt 0 ] && [ "$csize" -gt 0 ]; then
+        dd if="$OUTPUT" bs=1 skip="$noff" count="$nsize" 2>/dev/null |
+            tr '\0' '\n' | sed '/^$/d' > "$TMP/te.name"
+        i=0
+        while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            pos=$((coff + i * 4))
+            old=$(read_u32 "$OUTPUT" "$pos")
+            new=$(lookup_crc "$name")
+            if [ -z "$new" ]; then
+                echo "missing CRC: $name" >&2
+                missing=$((missing + 1))
+            elif [ "$old" != "$new" ]; then
+                write_u32 "$OUTPUT" "$pos" "$new"
+                changed=$((changed + 1))
+            fi
+            i=$((i + 1))
+        done < "$TMP/te.name"
+    fi
+fi
+
+echo "patched $changed CRC entries; missing $missing"
+if [ "$missing" -gt 0 ] && [ "$STRICT" = "1" ]; then
+    echo "strict mode: refusing to accept missing CRCs" >&2
+    exit 2
+fi
+
+exit 0

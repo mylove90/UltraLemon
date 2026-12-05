@@ -1,0 +1,6 @@
+id=oc_mt6789_a155f
+name=OC MT6789 (SM-A155F)
+version=0.1
+versionCode=1
+author=mylove90
+description=Install-time CRC patching for SM-A155F / One UI 9. Bundles unpatched .ko, patches from device modules on flash, auto-repatches after kernel change, then auto-applies conservative GPU+CPU OC.

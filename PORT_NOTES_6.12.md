@@ -83,3 +83,46 @@ configured" and skips re-applying: if restore_oc.sh (or a zero-target test)
 ever ran after a real OC, apply_oc.sh will not reapply the real profile on
 a later boot. Recommend tightening that guard to also check the actual
 target values, not just the "OK:" prefix.
+
+## KernelSU module packaging (ksu_module/)
+
+Added `ksu_module/` as the flashable-package template: apply_oc.sh, config.sh,
+customize.sh, restore_oc.sh, service.sh, verify.sh, module.prop, bin/kopatch,
+config/{crcs.txt,device_profile.sh,extra_crcs.txt}.
+
+Fixed a real install-failure bug in customize.sh: it checked `[ -x bin/kopatch ]`
+BEFORE `chmod 0755 bin/kopatch`, so it rejected a freshly-unzipped kopatch
+even when the zip preserved permissions correctly -- order is now chmod-then-
+check. Root trigger was a packaging zip with every entry's Unix mode stored as
+0 (not created with a Unix-aware zip tool), stripping the executable bit
+entirely; the chmod-ordering fix makes the module resilient to that
+regardless of what zips it in the future.
+
+CI now also produces a ready-to-flash KSU module zip, not just the bare .ko:
+after building overclock_mt6789.ko, a new "Package KernelSU module" step
+copies it into ksu_module/ as oc_mt6789.ko, stamps module.prop's version to
+`ci-<short-sha>` / versionCode to the run number, re-chmods every script and
+bin/kopatch (never trust that bit survived checkout+copy), zips it, and
+asserts the zip actually stored kopatch's executable bit before upload --
+exactly so this class of bug can't ship silently again. Download artifact
+`oc_mt6789_a155f-ksu-module` from the Actions run; it's the single zip to
+flash in KernelSU Manager.
+
+Reminder still open from the live debug session: config.sh ships with
+CPU_VOLT_FOLLOW=1, writing into the module's LUT_VOLT bits that Samsung's
+real driver never references (see item 8 above) -- still unverified, your
+call whether to keep it on.
+
+## Second install failure: missing kprobe/bus CRCs (fixed)
+
+After the permission fix, kopatch ran but refused in --strict mode:
+  missing CRC: register_kretprobe, unregister_kretprobe, register_kprobe,
+  unregister_kprobe, platform_bus_type, device_match_name, bus_find_device
+These 7 symbols aren't referenced by any stock vendor .ko, so on-device
+harvesting can never find them, and the bundled static config/crcs.txt
+fallback doesn't have them either. config/extra_crcs.txt already had the
+correct values for exactly these 7 -- read from the real device during your
+original successful force-load test -- just left commented out as a
+"only uncomment if needed" template. Uncommented them; kopatch's append_map
+strips '#'-prefixed lines so no format change was needed, just removing
+the leading '#' on those 7 lines.
