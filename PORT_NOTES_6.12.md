@@ -196,3 +196,32 @@ What it does:
 No module.prop or workflow changes were needed -- CI's existing
 `cp -r ksu_module/. "$STAGE"/` packaging step already picks up webroot/
 automatically.
+
+## nr_opp was STILL wrong after the struct fix -- root cause changed, fixed differently (2026-12-05)
+
+With voltage writes fully disabled (cpu_volt_write_enable=0, confirmed on
+device) and a genuine full power-off/power-on done, cpu_lut_table still
+reported nr_opp=0 for both CPU domains -- while
+`scaling_available_frequencies` (read straight from the OS, nothing to do
+with this module) simultaneously showed the complete, correct stock table
+on both clusters (24 entries little / 16 entries big). So this was never
+about voltage corruption, and the earlier "struct now matches Samsung's
+real source" fix did NOT fully resolve it: c->nr_opp, read from our
+hand-cast struct, is apparently STILL wrong at its actual runtime offset
+on this exact compiled kernel, even though the struct text is confirmed
+identical to Samsung's published source. Possible causes (unconfirmed,
+and no longer worth chasing further): a local Samsung patch not reflected
+in the public source dump, a toolchain/padding quirk, or something else
+specific to this exact build -- the published source is evidently not a
+perfect guarantee of the real compiled layout.
+
+Fix: stopped trusting c->nr_opp entirely. Added mirror_count_opp(policy),
+which walks the kernel's own policy->freq_table (populated and maintained
+by cpufreq core, not by this module's struct guess) counting entries until
+CPUFREQ_TABLE_END -- exactly what the real driver does internally at probe
+time. This is a source of truth that doesn't depend on our struct offset
+being right at all. Replaced all three real uses of c->nr_opp (the
+nr_opp<2 guard in quiesce_off_idx0, the nr_opp>=4 voltage-slope branch in
+patch_cluster_idx0, and the diagnostic dump) with it. cpu_lut_table's
+output now also prints what the old vendor-struct value would have been,
+side by side, for visibility into whether this stays a live discrepancy.

@@ -791,6 +791,32 @@ static unsigned int cpu_volt_abs_max(void)
 		     CPU_VOLT_ABS_HARD_MAX);
 }
 
+/*
+ * c->nr_opp (read straight from the vendor struct) has been empirically
+ * confirmed wrong at runtime on real devices even when the struct is
+ * byte-for-byte identical to Samsung's own published source -- reads back
+ * as 0 while policy->freq_table (the real kernel-maintained table) is
+ * simultaneously confirmed complete and correct via
+ * scaling_available_frequencies. Whatever the cause (a local Samsung patch
+ * not reflected in the published dump, a toolchain/padding quirk, etc.),
+ * the kernel's own freq_table is the one source of truth that doesn't
+ * depend on trusting our struct guess at all, since cpufreq core -- not
+ * this module -- populates and maintains it. Count opps from there instead
+ * of ever reading c->nr_opp again.
+ */
+static int mirror_count_opp(struct cpufreq_policy *policy)
+{
+	int i;
+
+	if (!policy->freq_table)
+		return 0;
+	for (i = 0; i < LUT_MAX_ENTRIES; i++) {
+		if (policy->freq_table[i].frequency == CPUFREQ_TABLE_END)
+			break;
+	}
+	return i;
+}
+
 #define QUIESCE_POLL_US     500U
 #define QUIESCE_TIMEOUT_US  50000U
 
@@ -800,7 +826,7 @@ static int quiesce_off_idx0(struct cpufreq_policy *policy, struct cpufreq_mtk_mi
 	unsigned int waited_us = 0;
 	int ret;
 
-	if (c->nr_opp < 2)
+	if (mirror_count_opp(policy) < 2)
 		return -ENODATA;
 
 	ret = freq_qos_add_request(&policy->constraints, qos_req, FREQ_QOS_MAX,
@@ -905,7 +931,7 @@ static int patch_cluster_idx0(unsigned int rep_cpu, unsigned int target_khz,
 				   CPU_VOLT_STEP_RAW;
 			if (new_volt < *orig_volt)
 				new_volt = *orig_volt;
-		} else if (c->nr_opp >= 4) {
+		} else if (mirror_count_opp(policy) >= 4) {
 			u32 r1 = readl_relaxed(c->reg_bases[REG_FREQ_LUT_TABLE] + LUT_ROW_SIZE);
 			u32 r3 = readl_relaxed(c->reg_bases[REG_FREQ_LUT_TABLE] + 3 * LUT_ROW_SIZE);
 			int df = (int)FIELD_GET(LUT_FREQ, r1) - (int)FIELD_GET(LUT_FREQ, r3);
@@ -1420,12 +1446,16 @@ static void dump_one_cpu(int cpu, char *buf, size_t *off, size_t bufsize,
 	c = (struct cpufreq_mtk_mirror *)policy->driver_data;
 	cur_idx = readl_relaxed(c->reg_bases[REG_FREQ_PERF_STATE]);
 
-	*off += scnprintf(buf + *off, bufsize - *off,
-		"\n=== cpu%d domain (nr_opp=%d, cur_idx=%u) ===\n", cpu, c->nr_opp, cur_idx);
-	*off += scnprintf(buf + *off, bufsize - *off,
-		"[idx] sw_freq(RAM)   hw_freq(MMIO)   LUT_volt(raw)   match?\n");
+	{
+		int real_nr_opp = mirror_count_opp(policy);
 
-	for (i = 0; i < c->nr_opp && i < LUT_MAX_ENTRIES; i++) {
+		*off += scnprintf(buf + *off, bufsize - *off,
+			"\n=== cpu%d domain (nr_opp=%d [vendor-struct value was %d], cur_idx=%u) ===\n",
+			cpu, real_nr_opp, c->nr_opp, cur_idx);
+		*off += scnprintf(buf + *off, bufsize - *off,
+			"[idx] sw_freq(RAM)   hw_freq(MMIO)   LUT_volt(raw)   match?\n");
+
+		for (i = 0; i < real_nr_opp && i < LUT_MAX_ENTRIES; i++) {
 		unsigned int sw_freq = policy->freq_table[i].frequency;
 		u32 raw = readl_relaxed(c->reg_bases[REG_FREQ_LUT_TABLE] + (i * LUT_ROW_SIZE));
 		unsigned int hw_freq = FIELD_GET(LUT_FREQ, raw) * 1000;
@@ -1439,6 +1469,7 @@ static void dump_one_cpu(int cpu, char *buf, size_t *off, size_t bufsize,
 
 		if (*off >= bufsize - 128)
 			return;
+		}
 	}
 
 	cpufreq_cpu_put(policy);
