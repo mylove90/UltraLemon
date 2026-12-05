@@ -2,15 +2,17 @@
 
 # overclock_mt6789
 
-**Out-of-tree GPU/CPU overclock module for MediaTek MT6789 (Helio G99), built for the Xiaomi POCO M5 (`rock`).**
+**GPU/CPU overclock for the Samsung Galaxy A15 (SM-A155F), MediaTek MT6789 (Helio G99) — kernel module + KernelSU package.**
 
-[![Kernel](https://img.shields.io/badge/kernel-5.10-informational?style=for-the-badge&logoColor=white&labelColor=222)](#runtime-dependencies)
+[![Kernel](https://img.shields.io/badge/kernel-6.12-informational?style=for-the-badge&logoColor=white&labelColor=222)](#runtime-dependencies)
 [![Platform](https://img.shields.io/badge/platform-MT6789-informational?style=for-the-badge&logoColor=white&labelColor=222)](#scope)
 [![License](https://img.shields.io/badge/license-GPL--2.0-informational?style=for-the-badge&logo=gnu&logoColor=white&labelColor=222)](LICENSE)
 
 </div>
 
-`overclock_mt6789` patches the stock GPU OPP table and the CPU cpufreq-hw top entry at runtime. It stays inert until an explicit apply parameter is written, and every write is validated against the limits below before it touches hardware.
+`overclock_mt6789` patches the stock GPU OPP table and the CPU cpufreq-hw top entry at runtime. It stays inert until an explicit apply parameter is written, and every write is validated against the limits below before it touches hardware. `ksu_module/` packages it as a flashable KernelSU module for the SM-A155F running One UI 9 (Linux 6.12): the `.ko` is patched for the device's exact kernel at install/boot time, then an optional conservative profile auto-applies.
+
+This started as a 5.10 build for the Xiaomi POCO M5 (`rock`); the version here is a 6.12 port verified against Samsung's actual SM-A155F kernel source.
 
 ## Why a kernel module instead of a userspace tool?
 
@@ -37,7 +39,7 @@ The CPU path targets the top cpufreq entry (`idx0`) for two domains:
 
 For each domain the module updates:
 
-- vendor `REG_FREQ_LUT_TABLE` entry 0;
+- vendor `REG_FREQ_LUT_TABLE` entry 0 (frequency bits only by default — see **CPU LUT voltage write** below);
 - `policy->freq_table[0].frequency`;
 - `policy->cpuinfo.max_freq`;
 - `policy->max`;
@@ -116,7 +118,7 @@ CPU target example:
 P=/sys/module/overclock_mt6789/parameters
 
 echo 2100000 > $P/cpu_ll_target_khz
-echo 2500000 > $P/cpu_b_target_khz
+echo 2300000 > $P/cpu_b_target_khz
 echo 1       > $P/cpu_oc_apply
 cat $P/cpu_oc_result
 cat $P/cpu_lut_table
@@ -143,8 +145,6 @@ cpuinfo.min_freq <= policy->min <= policy->max
 ```
 
 The parameter rejects `0`. Read the same parameter to obtain the current policy minimum.
-
-Example:
 
 ```bash
 P=/sys/module/overclock_mt6789/parameters
@@ -174,71 +174,136 @@ cat /sys/module/overclock_mt6789/parameters/cpu_stats_refresh
 
 Run one domain at a time. The big cluster is the lower-risk first check because the little-cluster representative is CPU 0.
 
+## CPU LUT voltage write (experimental, off by default)
+
+Branch history added a candidate voltage-field write (`LUT_VOLT`, bits 28:12 of the CPU LUT row) alongside the frequency write. **Live testing confirmed this corrupts CPU LUT row 0** in a way that survived a warm reboot and only cleared with a full power-off/power-on — not a struct bug, a real hardware-state problem. Samsung's actual driver never reads or writes these bits at all; what they really control on this firmware is unconfirmed.
+
+As of this version, voltage is **computed and logged for visibility but never written to hardware** unless you explicitly opt in:
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `cpu_volt_write_enable` | `0` | **Dangerous.** `1` actually writes the computed/override voltage into LUT bits 28:12, on both the one-time apply and a background 50ms reassertion thread. Leave at `0` unless you specifically want to re-investigate this and accept the corruption risk above. |
+| `cpu_volt_follow` | `1` | Derive a candidate idx0 LUT voltage when the target exceeds stock. Only reaches hardware if `cpu_volt_write_enable=1`. |
+| `cpu_ll_volt_raw` / `cpu_b_volt_raw` | `0` | Optional explicit per-cluster idx0 voltage override; `0` uses the slope derived from LUT rows 1 and 3. |
+| `cpu_volt_max_delta_raw` | `20000` | Maximum increase over the captured stock idx0 value (raw units, 100 = 1 mV). |
+| `cpu_volt_abs_max_raw` | `112000` | Final candidate ceiling, hard-clamped at `115000`. |
+| `cpu_volt_reassert` | `1` | Guardian thread checks the idx0 LUT voltage every 50 ms and rewrites it if changed — only actually writes when `cpu_volt_write_enable=1` too. |
+
+**If you ever set `cpu_volt_write_enable=1` and the CPU frequency table comes back empty/truncated (`nr_opp` near 0 in `cpu_lut_table`) on a later boot: a full power-off/power-on cleared it in testing, a warm reboot alone did not.** Change one thing at a time and don't combine it with other untested changes.
+
 ## Warning ⚠️
 
 The module writes live kernel data structures and hardware registers directly, and refuses apply operations while the device is entering suspend or hibernation.
 
 ### CFI on this module
 
-This kernel enforces `CONFIG_CFI_CLANG`. Every function reached through a `kallsyms_lookup_name()`-resolved pointer needs `__nocfi`, and the module must build with `-fsanitize=kcfi` in `EXTRA_CFLAGS` using the exact same Clang as the target kernel. Get either wrong and the device reboots instantly with no panic log — there's nothing to read afterward to tell you why.
+This kernel enforces `CONFIG_CFI_CLANG`. Every function reached through a `kallsyms_lookup_name()`-resolved pointer needs `__nocfi`, and the module must build with the exact same Clang as the target kernel. Get either wrong and the device reboots instantly with no panic log — there's nothing to read afterward to tell you why.
 
 ### What the module already checks
 
 The CPU path validates the target against the stock-frequency-derived limit and the absolute 2600 MHz ceiling, and verifies that the cluster leaves idx0 before modifying the live LUT row. The GPU PLL path uses the MediaTek frequency-hopping function for the PCW transition and never writes the PLL target synchronously from the apply parameter handler.
 
-None of that makes a wrong target, an incompatible kernel tree, or a vendor-driver change safe to try blind. Test changes incrementally and keep a known-good kernel available.
-
-## Runtime dependencies
-
-The target kernel must provide the vendor symbols and structures this module expects. `CONFIG_KALLSYMS_ALL=y` is required for the kallsyms-resolved paths used by GED synchronization, PLL control, and CPU statistics refresh.
-
-The module must be compiled with the same Clang toolchain as the kernel — especially important when `CONFIG_CFI_CLANG=y` is enabled.
+None of that makes a wrong target, an incompatible kernel tree, or a vendor-driver change safe to try blind. Test changes incrementally and keep a known-good boot image.
 
 ## Known limitations
 
-## Experimental CPU LUT voltage follow
-
-Branch `cpu-voltage-follow-port` adds an **experimental candidate voltage-field write** to the CPU cpufreq-hw LUT. This is not a direct PMIC API and does not guarantee that the physical CPU rail follows the requested value.
-
-Parameters are under `/sys/module/overclock_mt6789/parameters/`:
-
-| Parameter | Meaning |
-| --- | --- |
-| `cpu_volt_follow` | Default `1`: derive a candidate idx0 LUT voltage when the target exceeds stock. Set `0` for frequency-only unless an explicit voltage is configured. |
-| `cpu_ll_volt_raw` | Optional explicit A55 (CPU0-5) idx0 voltage; `0` uses the slope derived from LUT rows 1 and 3. |
-| `cpu_b_volt_raw` | Optional explicit A76 (CPU6-7) idx0 voltage; `0` uses the slope derived from LUT rows 1 and 3. |
-| `cpu_volt_max_delta_raw` | Maximum increase over the captured stock idx0 value; default `20000` (= 200 mV in the project's raw-unit convention). |
-| `cpu_volt_abs_max_raw` | Final candidate ceiling; default `112000` (= 1.12 V), hard-clamped at `115000` (= 1.15 V). |
-| `cpu_volt_reassert` | Default `1`: guardian checks the idx0 LUT voltage every 50 ms and rewrites only that field if it changes. |
-| `cpu_lut_table` | Read-only dump now includes the LUT voltage field in raw units. |
-
-Example (syntax only, **not a validated safe setting**):
-
-```sh
-P=/sys/module/overclock_mt6789/parameters
-cat "$P/cpu_lut_table"
-echo 20000 > "$P/cpu_volt_max_delta_raw"
-echo 112000 > "$P/cpu_volt_abs_max_raw"
-echo 0 > "$P/cpu_ll_volt_raw"   # A55: auto slope
-echo 0 > "$P/cpu_b_volt_raw"    # A76: auto slope
-echo 2400000 > "$P/cpu_ll_target_khz"
-echo 2500000 > "$P/cpu_b_target_khz"
-echo 1 > "$P/cpu_oc_apply"
-cat "$P/cpu_oc_result"
-cat "$P/cpu_lut_table"
-```
-
-Voltage raw values use the source project's `mV*100` convention, rounded upward to a 625-raw step. Explicit values cannot request less than the captured stock idx0 voltage. The module rejects a request that exceeds either voltage limit before writing the LUT.
-
-**Hardware caveats:** `LUT_VOLT = bits[28:12]` is inferred from MT6789 LUT/EEM correlation, not an official register contract. EEM/SVS may rewrite this field, which is why reassertion is optional. Reasserting a LUT field is not proof that the PMIC/MCUPM rail changed. The supplied reference project's on-device observations reported A55 rail response but no corresponding A76 rail response; treat A76 as frequency-only unless actual rail telemetry on this exact device proves otherwise. Do not treat the example frequencies or voltages as stable recommendations. Verify stock LUT values, live readback, EEM reports, rail telemetry and stress stability on-device; keep a known-good boot image.
-
-- CPU voltage follow is experimental and writes a candidate voltage field in the cpufreq-hw LUT; it is not a direct PMIC command and may not change the physical rail. See the section above for limits and device-validation requirements.
 - GED synchronization is best-effort. If `g_working_table` cannot be resolved, the hardware OPP change can still be applied while GED's cached frequency may remain unchanged.
 - Signed GPU table patching is optional and depends on `gpufreq_get_signed_table` being available.
-- The vendor `cpufreq_mtk_mirror` layout is platform-specific. A vendor kernel change can invalidate the offsets used by this module.
+- The vendor `cpufreq_mtk_mirror` layout is platform-specific (verified against Samsung's real SM-A155F 6.12 source — see commit history — but a vendor kernel change can invalidate these offsets again).
 - `cpu_stats_refresh` is manual and should be used only after confirming the normal OC path is stable.
+- CPU LUT voltage writing is off by default; see the section above.
+
+---
+
+# KernelSU packaging (`ksu_module/`)
+
+This bundles an **unpatched** `overclock_mt6789.ko`. During KernelSU installation, `customize.sh` patches its symbol-version CRCs using CRCs harvested from the device itself. After that, it auto-applies a conservative overclock profile.
+
+## Supported target
+
+- Device model: `SM-A155F*` (covers regional variants such as `SM-A155F/DS`)
+- One UI major: `9`
+
+The gate is **device model + One UI generation**, not a specific region or kernel build, so it works across regional kernels of the same device/firmware generation. Edit `ksu_module/config/device_profile.sh` to change:
+
+```sh
+EXPECTED_MODEL="SM-A155F*"
+EXPECTED_ONEUI_MAJOR="9"
+REQUIRE_ONEUI=1
+```
+
+## What happens
+
+### At flash/install time
+
+`customize.sh` runs as root:
+
+1. Checks device model and One UI version.
+2. Runs `bin/kopatch` on the bundled unpatched `.ko`.
+3. Harvests CRCs from:
+   - `/vendor/lib/modules/*.ko`
+   - `/vendor_dlkm/lib/modules/*.ko`
+   - `config/crcs.txt` as fallback
+   - `config/extra_crcs.txt` as highest-priority overrides
+4. Writes the patched `.ko` into the installed module directory.
+5. Writes the current `uname -r` to `flashed_kernel`.
+
+### At every boot
+
+`service.sh`:
+
+1. Checks device model and One UI version.
+2. If `uname -r` differs from `flashed_kernel`, re-patches the `.ko` from the current device modules and updates `flashed_kernel`.
+3. Waits for Android boot completion and `gpufreqv2`.
+4. Loads the patched `.ko`.
+5. Applies the profile from `config.sh`.
+
+## Default profile
+
+- GPU: `1100000 kHz @ 76250` raw (top vendor-signed OPP)
+- CPU: `2100000 kHz little / 2300000 kHz big`, frequency only (voltage write off by default — see above)
+
+Edit `ksu_module/config.sh` and reboot to change it. Set `AUTO_APPLY=0` to load the module but leave clocks stock.
+
+## Verify
+
+```sh
+su -c "sh /data/adb/modules/oc_mt6789_a155f/verify.sh"
+su -c "tail -n 80 /data/adb/modules/oc_mt6789_a155f/load.log"
+```
+
+Expected after a successful boot:
+
+```text
+module: loaded
+gpu_oc_result=OK: idx0 freq=1100000 ...
+cpu_oc_result=OK: little=2100000KHz big=2300000KHz ...
+[ 0]* 1100000 KHz ...
+policy0=2100000
+policy6=2300000
+```
+
+`gpu_oc_apply` and `cpu_oc_apply` always read back `0` by design. Use the result strings and OPP/LUT tables instead.
+
+## Restore stock clocks for this boot
+
+```sh
+su -c "sh /data/adb/modules/oc_mt6789_a155f/restore_oc.sh"
+```
+
+## Remove
+
+The loaded module is `[permanent]` and cannot be unloaded with `rmmod`. Reboot to remove it from memory. Disable/remove the module in KernelSU Manager to stop it loading again.
+
+## Warning
+
+This is a force-loaded module with rewritten symbol CRCs. CRC patching does not prove that kernel ABI/struct layouts are compatible. It can crash, panic, or cause instability. The bootloop guard stops after two failed attempts; delete `boot_attempts` in the module directory to retry after fixing the problem.
 
 ## Build
+
+CI builds against the GKI `android16-6.12` manifest plus the device's own `/proc/config.gz` and forces the module's version string to match the exact `uname -r` of the SM-A155F running One UI 9 (`6.12.69-android16-6-abA155FXXUCFZJ4-4k`). Push to any branch to trigger it; it produces two artifacts: the raw `overclock_mt6789.ko`, and a ready-to-flash `oc_mt6789_a155f-ksu-module` zip.
+
+To build locally against a prepared GKI tree:
 
 ```bash
 make KDIR=~/OSS/common WORKSPACE=~/OSS

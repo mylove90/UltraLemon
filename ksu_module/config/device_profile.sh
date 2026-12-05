@@ -3,7 +3,7 @@
 
 # Samsung Galaxy A15 4G / Helio G99. The wildcard covers regional variants
 # such as SM-A155F/DS while still excluding the 5G A156 models.
-EXPECTED_MODEL="SM-A155F*"
+EXPECTED_MODEL="SM-A155*"
 
 # One UI major generation. "9" matches both "9.0" and numeric values such as
 # 90000 / 90100 from ro.build.version.oneui.

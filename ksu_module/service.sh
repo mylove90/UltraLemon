@@ -19,7 +19,7 @@ DEVICE_PROFILE="$MODDIR/config/device_profile.sh"
 EXTRA_CRCS="$MODDIR/config/extra_crcs.txt"
 
 # Defaults; overridable by config/device_profile.sh.
-EXPECTED_MODEL="SM-A155F*"
+EXPECTED_MODEL="SM-A155*"
 EXPECTED_ONEUI_MAJOR="9"
 REQUIRE_ONEUI=1
 

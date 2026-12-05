@@ -6,7 +6,7 @@
 DEVICE_PROFILE="$MODPATH/config/device_profile.sh"
 
 # Defaults; overridable by config/device_profile.sh.
-EXPECTED_MODEL="SM-A155F*"
+EXPECTED_MODEL="SM-A155*"
 EXPECTED_ONEUI_MAJOR="9"
 REQUIRE_ONEUI=1
 

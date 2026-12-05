@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>OC MT6789</title>
+<style>
+:root{
+  --bg:#0E1416;--surf:#161C1F;--surf2:#1C2327;--line:#2A3236;
+  --tx:#E7E4DC;--mute:#8C98A0;--mute2:#5E686E;
+  --gpu:#49C9BE;--gpu-dim:#2B5753;
+  --cpu:#E3A23C;--cpu-dim:#5A451F;
+  --danger:#E0533F;--danger-dim:#4A2520;
+  --ok:#6FC98A;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html{color-scheme:dark}
+body{margin:0;background:var(--bg);color:var(--tx);
+  font:15px/1.45 -apple-system,"Segoe UI",Roboto,system-ui,sans-serif;
+  padding-bottom:calc(28px + env(safe-area-inset-bottom,0px))}
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;
+  padding:calc(16px + env(safe-area-inset-top,0px)) 18px 14px;
+  background:var(--surf);border-bottom:1px solid var(--line)}
+.top h1{margin:0;font-size:19px;font-weight:600;letter-spacing:-.01em}
+.top .sub{display:block;margin-top:2px;font-size:12.5px;color:var(--mute)}
+.ib{width:40px;height:40px;border:0;border-radius:50%;background:none;color:var(--tx);
+  display:grid;place-items:center;flex:none}
+.ib:active{background:rgba(255,255,255,.08)}
+.ib.armed{background:var(--danger);color:#fff}
+svg{display:block;fill:currentColor}
+main{max-width:560px;margin:0 auto;padding:16px 16px 8px}
+
+.card{background:var(--surf);border-radius:20px;padding:18px;margin-bottom:14px;
+  border-top:3px solid var(--line)}
+.card.gpu{border-top-color:var(--gpu)}
+.card.cpu{border-top-color:var(--cpu)}
+.card.danger{border-top-color:var(--danger)}
+.chead{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
+.chead h2{margin:0;font-size:16.5px;font-weight:600}
+.pill{font:12px/1 ui-monospace,"SF Mono","Roboto Mono",Menlo,monospace;
+  padding:5px 9px;border-radius:9px;background:var(--surf2);color:var(--mute)}
+.pill.on{color:var(--ok)}
+.pill.fail{color:var(--danger)}
+.readout{margin:10px 0 14px;font:600 13.5px/1.5 ui-monospace,"SF Mono","Roboto Mono",Menlo,monospace;
+  color:var(--mute);word-break:break-word;background:var(--surf2);border-radius:12px;padding:10px 12px;
+  min-height:1.5em}
+.row{display:flex;gap:10px;align-items:center;margin-bottom:10px}
+.row label{flex:1;font-size:13.5px;color:var(--mute)}
+.row input[type=number]{width:120px;border:1px solid var(--line);background:var(--surf2);
+  color:var(--tx);border-radius:10px;padding:9px 10px;font:600 15px ui-monospace,"SF Mono",monospace;
+  text-align:right}
+.row input[type=number]:focus{outline:2px solid var(--gpu-accent,var(--gpu));outline-offset:1px}
+.card.cpu .row input[type=number]:focus{outline-color:var(--cpu)}
+.btns{display:flex;gap:10px;margin-top:4px}
+.btn{flex:1;border:0;border-radius:12px;padding:12px 10px;font:600 14px inherit;color:#0B0D0E;
+  background:var(--gpu)}
+.card.cpu .btn.primary{background:var(--cpu)}
+.btn.ghost{background:var(--surf2);color:var(--tx);border:1px solid var(--line)}
+.btn:active{filter:brightness(.9)}
+.btn:disabled{opacity:.45}
+
+.auto{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.auto span{font-size:13.5px;color:var(--mute)}
+.tg{width:46px;height:28px;border-radius:14px;border:2px solid var(--mute2);background:var(--surf2);
+  position:relative;flex:none;border:0;padding:0}
+.tg::after{content:"";position:absolute;top:3px;left:3px;width:20px;height:20px;border-radius:50%;
+  background:var(--mute2);transition:left .15s,background .15s}
+.tg[aria-checked=true]{background:var(--gpu-dim)}
+.tg[aria-checked=true]::after{left:21px;background:var(--gpu)}
+.card.cpu .tg[aria-checked=true]{background:var(--cpu-dim)}
+.card.cpu .tg[aria-checked=true]::after{background:var(--cpu)}
+
+details.adv{background:var(--surf);border-radius:20px;padding:4px 18px;margin-bottom:14px;
+  border-top:3px solid var(--line)}
+details.adv[open]{padding-bottom:18px}
+summary{list-style:none;cursor:pointer;padding:14px 0;display:flex;align-items:center;
+  justify-content:space-between;font-size:16.5px;font-weight:600}
+summary::-webkit-details-marker{display:none}
+summary .chev{transition:transform .15s;color:var(--mute)}
+details[open] summary .chev{transform:rotate(90deg)}
+.warn-box{background:var(--danger-dim);border-radius:12px;padding:12px 14px;margin:6px 0 14px;
+  font-size:13px;color:#F0B7AC;line-height:1.5}
+.lock{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.lock span{font-size:13.5px}
+.lock .tg[aria-checked=true]{background:var(--danger-dim)}
+.lock .tg[aria-checked=true]::after{background:var(--danger)}
+
+#toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));z-index:11;
+  transform:translate(-50%,20px);opacity:0;pointer-events:none;padding:11px 18px;border-radius:999px;
+  background:#2A3236;color:var(--tx);font-size:13.5px;transition:.22s;max-width:88vw;text-align:center}
+#toast.on{opacity:1;transform:translate(-50%,0)}
+
+.about{display:flex;justify-content:space-between;padding:0 4px;font-size:12.5px;color:var(--mute2)}
+button:focus-visible{outline:2px solid var(--gpu);outline-offset:2px}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body>
+
+<div class="top">
+  <div><h1>OC MT6789</h1><span class="sub" id="devline">SM-A155F · loading…</span></div>
+  <button class="ib" id="reboot" aria-label="Reboot">
+    <svg width="22" height="22" viewBox="0 0 24 24"><path d="M12 5V2L8 6l4 4V7c3.3 0 6 2.7 6 6s-2.7 6-6 6-6-2.7-6-6H4c0 4.4 3.6 8 8 8s8-3.6 8-8-3.6-8-8-8z"/></svg>
+  </button>
+</div>
+
+<main>
+
+<div class="card gpu">
+  <div class="chead"><h2>GPU</h2><span class="pill" id="gpuPill">—</span></div>
+  <div class="readout" id="gpuReadout">reading…</div>
+  <div class="auto"><span>Apply on boot</span><button class="tg" id="autoGpu" role="switch" aria-checked="false"></button></div>
+  <div class="row"><label for="gk">Target kHz</label><input type="number" id="gk" step="1000" min="0" max="1750000"></div>
+  <div class="row"><label for="gv">Target volt (raw)</label><input type="number" id="gv" step="625" min="0" max="100000"></div>
+  <div class="btns">
+    <button class="btn primary" id="gpuApply">Apply</button>
+    <button class="btn ghost" id="gpuRestore">Restore stock</button>
+  </div>
+</div>
+
+<div class="card cpu">
+  <div class="chead"><h2>CPU</h2><span class="pill" id="cpuPill">—</span></div>
+  <div class="readout" id="cpuReadout">reading…</div>
+  <div class="auto"><span>Apply on boot</span><button class="tg" id="autoCpu" role="switch" aria-checked="false"></button></div>
+  <div class="row"><label for="cll">Little target kHz</label><input type="number" id="cll" step="50000" min="0" max="2600000"></div>
+  <div class="row"><label for="cbb">Big target kHz</label><input type="number" id="cbb" step="50000" min="0" max="2600000"></div>
+  <div class="btns">
+    <button class="btn primary" id="cpuApply">Apply</button>
+    <button class="btn ghost" id="cpuRestore">Restore stock</button>
+  </div>
+</div>
+
+<details class="adv">
+<summary>Advanced: CPU LUT voltage write
+  <svg class="chev" width="20" height="20" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>
+</summary>
+<div class="warn-box">
+  Writing a computed voltage into the CPU's LUT register corrupted the frequency
+  table on this exact device during testing — a warm reboot did not clear it,
+  only a full power-off/power-on did. Samsung's own driver never writes this
+  field. Leave this off unless you specifically want to re-investigate it and
+  accept that risk. Change nothing else at the same time if you do.
+</div>
+<div class="lock"><span>Enable voltage write (dangerous)</span><button class="tg" id="voltEnable" role="switch" aria-checked="false"></button></div>
+<div class="row"><label for="voltFollow">Compute/log candidate voltage</label><input type="checkbox" id="voltFollow" style="width:20px;height:20px"></div>
+</details>
+
+<div class="about">
+  <span id="aboutVer">—</span>
+  <span id="aboutStatus">—</span>
+</div>
+
+</main>
+<div id="toast"></div>
+
+<script>
+(()=>{
+const DIR='/data/adb/modules/oc_mt6789_a155f';
+const P='/sys/module/overclock_mt6789/parameters';
+let live=true,n=0;
+const $=s=>document.querySelector(s);
+
+function sh(cmd){
+  return new Promise(res=>{
+    if(!(window.ksu&&ksu.exec))return res({e:-1,o:''});
+    const cb='__c'+(n++);let done=0;
+    const fin=a=>{
+      if(done)return;done=1;delete window[cb];let e=0,o='';
+      if(a.length===1){
+        try{const j=typeof a[0]==='string'?JSON.parse(a[0]):a[0];e=+(j.errno??0);o=j.stdout||''}
+        catch(x){o=String(a[0])}
+      }else{e=+a[0];o=a[1]||''}
+      res({e,o})
+    };
+    window[cb]=(...a)=>fin(a);
+    try{ksu.exec(cmd,'{}',cb)}catch(x){fin([-1,''])}
+    setTimeout(()=>fin([-1,'']),8000)
+  })
+}
+function toast(m){
+  const t=$('#toast');t.textContent=m;t.classList.add('on');
+  clearTimeout(toast.t);toast.t=setTimeout(()=>t.classList.remove('on'),2800)
+}
+function getParam(name,text){
+  const m=(text||'').match(new RegExp('^'+name+'=(\\S+)','m'));
+  return m?m[1]:null
+}
+function parseIni(t){
+  const o={};(t||'').split('\n').forEach(l=>{
+    const m=l.trim().match(/^([A-Z_]+)=(\S+)/);if(m)o[m[1]]=m[2]
+  });return o
+}
+function setTg(el,on){el.setAttribute('aria-checked',on?'true':'false')}
+
+async function readParams(){
+  const names=['gpu_oc_result','cpu_oc_result','gpu_target_khz','gpu_target_volt',
+    'cpu_ll_target_khz','cpu_b_target_khz','cpu_volt_write_enable','cpu_volt_follow'];
+  const r=await sh(names.map(x=>`echo ${x}=$(cat ${P}/${x} 2>/dev/null)`).join('; '));
+  const o={};names.forEach(x=>{const m=r.o.match(new RegExp(x+'=(.*)'));o[x]=m?m[1].trim():''});
+  return o
+}
+
+function fmtGpu(res){
+  if(!res)return 'no result yet';
+  if(res.startsWith('OK')){
+    const m=res.match(/freq=(\d+).*volt=(\d+).*vsram=(\d+)/);
+    return m?`${(+m[1]/1000).toFixed(0)} MHz · ${(+m[2]/100).toFixed(0)} mV · vsram ${(+m[3]/100).toFixed(0)} mV`:res;
+  }
+  return res
+}
+function fmtCpu(res){
+  if(!res)return 'no result yet';
+  const m=res.match(/little=(-?\d+)\S*\s+big=(-?\d+)/);
+  if(res.startsWith('OK')&&m)return `little ${(+m[1]/1000).toFixed(0)} MHz · big ${(+m[2]/1000).toFixed(0)} MHz`;
+  return res
+}
+
+async function load(){
+  const [prop,cfg,p]=await Promise.all([
+    sh(`cat ${DIR}/module.prop`),
+    sh(`cat ${DIR}/config.sh`),
+    readParams()
+  ]);
+  const ver=getParam('version',prop.o)||'-';
+  $('#aboutVer').textContent='v'+ver;
+  $('#devline').textContent = p.gpu_oc_result||p.cpu_oc_result ? 'SM-A155F · module loaded' : 'SM-A155F · module not loaded';
+  $('#aboutStatus').textContent = live ? 'root OK' : 'preview mode';
+
+  const c=parseIni(cfg.o);
+  $('#gk').value=c.GPU_TARGET_KHZ||p.gpu_target_khz||1100000;
+  $('#gv').value=c.GPU_TARGET_VOLT||p.gpu_target_volt||76250;
+  $('#cll').value=c.CPU_LITTLE_TARGET_KHZ||p.cpu_ll_target_khz||2100000;
+  $('#cbb').value=c.CPU_BIG_TARGET_KHZ||p.cpu_b_target_khz||2300000;
+  setTg($('#autoGpu'),(c.AUTO_GPU??'1')==='1');
+  setTg($('#autoCpu'),(c.AUTO_CPU??'1')==='1');
+  setTg($('#voltEnable'),(c.CPU_VOLT_WRITE_ENABLE??'0')==='1');
+  $('#voltFollow').checked=(c.CPU_VOLT_FOLLOW??'1')==='1';
+
+  $('#gpuReadout').textContent=fmtGpu(p.gpu_oc_result);
+  $('#gpuPill').textContent=p.gpu_oc_result?(p.gpu_oc_result.startsWith('OK')?'applied':'failed'):'inactive';
+  $('#gpuPill').className='pill'+(p.gpu_oc_result?.startsWith('OK')?' on':p.gpu_oc_result?' fail':'');
+  $('#cpuReadout').textContent=fmtCpu(p.cpu_oc_result);
+  $('#cpuPill').textContent=p.cpu_oc_result?(p.cpu_oc_result.startsWith('OK')?'applied':'failed'):'inactive';
+  $('#cpuPill').className='pill'+(p.cpu_oc_result?.startsWith('OK')?' on':p.cpu_oc_result?' fail':'');
+}
+
+function setConf(pairs){
+  const cmds=Object.entries(pairs).map(([k,v])=>
+    `grep -q "^${k}=" ${DIR}/config.sh && sed -i "s/^${k}=.*/${k}=${v}/" ${DIR}/config.sh || echo "${k}=${v}" >> ${DIR}/config.sh`
+  );
+  return cmds.join('; ')
+}
+
+$('#autoGpu').onclick=async()=>{
+  const on=$('#autoGpu').getAttribute('aria-checked')!=='true';
+  setTg($('#autoGpu'),on);
+  await sh(setConf({AUTO_GPU:on?1:0}));
+};
+$('#autoCpu').onclick=async()=>{
+  const on=$('#autoCpu').getAttribute('aria-checked')!=='true';
+  setTg($('#autoCpu'),on);
+  await sh(setConf({AUTO_CPU:on?1:0}));
+};
+$('#voltFollow').onchange=async e=>{
+  await sh(setConf({CPU_VOLT_FOLLOW:e.target.checked?1:0}));
+  await sh(`echo ${e.target.checked?1:0} > ${P}/cpu_volt_follow`);
+};
+$('#voltEnable').onclick=async()=>{
+  const want=$('#voltEnable').getAttribute('aria-checked')!=='true';
+  if(want && !confirm('This writes an unverified field that corrupted the CPU frequency table in testing, recoverable only with a full power-off/power-on. Enable anyway?')){
+    return;
+  }
+  setTg($('#voltEnable'),want);
+  await sh(setConf({CPU_VOLT_WRITE_ENABLE:want?1:0}));
+  await sh(`echo ${want?1:0} > ${P}/cpu_volt_write_enable`);
+  toast(want?'Voltage write enabled':'Voltage write disabled');
+};
+
+$('#gpuApply').onclick=async()=>{
+  if(!live)return toast('Open this from KernelSU Manager to apply changes.');
+  const khz=+$('#gk').value||0, volt=+$('#gv').value||0;
+  await sh(setConf({GPU_TARGET_KHZ:khz,GPU_TARGET_VOLT:volt,GPU_TARGET_VSRAM:volt}));
+  const r=await sh(`echo ${khz} > ${P}/gpu_target_khz; echo ${volt} > ${P}/gpu_target_volt; echo ${volt} > ${P}/gpu_target_vsram; echo 1 > ${P}/gpu_oc_apply; cat ${P}/gpu_oc_result`);
+  toast(r.o.trim()||'Applied');
+  load();
+};
+$('#gpuRestore').onclick=async()=>{
+  if(!live)return toast('Open this from KernelSU Manager to apply changes.');
+  const r=await sh(`echo 0 > ${P}/gpu_target_khz; echo 1 > ${P}/gpu_oc_apply; cat ${P}/gpu_oc_result`);
+  toast(r.o.trim()||'Restored');
+  load();
+};
+$('#cpuApply').onclick=async()=>{
+  if(!live)return toast('Open this from KernelSU Manager to apply changes.');
+  const ll=+$('#cll').value||0, bb=+$('#cbb').value||0;
+  await sh(setConf({CPU_LITTLE_TARGET_KHZ:ll,CPU_BIG_TARGET_KHZ:bb}));
+  const r=await sh(`echo ${ll} > ${P}/cpu_ll_target_khz; echo ${bb} > ${P}/cpu_b_target_khz; echo 1 > ${P}/cpu_oc_apply; cat ${P}/cpu_oc_result`);
+  toast(r.o.trim()||'Applied');
+  load();
+};
+$('#cpuRestore').onclick=async()=>{
+  if(!live)return toast('Open this from KernelSU Manager to apply changes.');
+  const r=await sh(`echo 0 > ${P}/cpu_ll_target_khz; echo 0 > ${P}/cpu_b_target_khz; echo 1 > ${P}/cpu_oc_apply; cat ${P}/cpu_oc_result`);
+  toast(r.o.trim()||'Restored');
+  load();
+};
+
+let armed=0;
+$('#reboot').onclick=async e=>{
+  const b=e.currentTarget;
+  if(!armed){armed=1;b.classList.add('armed');toast('Tap again to reboot');setTimeout(()=>{armed=0;b.classList.remove('armed')},3000);return}
+  if(!live)return toast('Preview only.');
+  await sh('reboot');
+};
+
+(async()=>{const t=await sh('echo ok');live=t.o.includes('ok');await load()})();
+})();
+</script></body></html>

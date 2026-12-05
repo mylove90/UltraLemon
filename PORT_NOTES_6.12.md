@@ -167,3 +167,32 @@ If you ever want to experiment with the voltage write again, do it
 cautiously and alone (not alongside other changes), and know in advance
 that a full power-off/power-on, not a warm reboot, is the recovery step if
 the LUT table comes back empty again.
+
+## WebUI control panel (ksu_module/webroot/)
+
+Added a KernelSU WebUI (ksu_module/webroot/index.html) so the module can be
+controlled from KernelSU Manager's built-in webview instead of a root shell.
+Pattern confirmed from a working third-party example (a different MT6789
+overclock module, "Miracles" by Abvcore/LofiA15/Mal1304 -- unrelated fork,
+different vermagic/param names, bundled only for its webroot/ reference):
+KernelSU exposes `window.ksu.exec(cmd, optionsJson, callbackName)`, a root
+shell bridge; a module with a webroot/index.html gets a WebUI entry point in
+KernelSU Manager automatically, no module.prop flag needed.
+
+What it does:
+- Reads live gpu_oc_result/cpu_oc_result and config.sh on load, shows a
+  formatted readout per domain.
+- GPU and CPU panels: target inputs, Apply/Restore buttons, an "apply on
+  boot" toggle per domain that edits config.sh's AUTO_GPU/AUTO_CPU in place
+  (grep+sed, or append if the key is missing).
+- An Advanced section for the CPU LUT voltage write, collapsed by default,
+  with the corruption warning inline and a JS confirm() dialog before it
+  will flip cpu_volt_write_enable to 1 -- a second gate on top of the
+  kernel-side default-off, not a replacement for it.
+- Reboot button with a tap-twice arm pattern.
+- Falls back to a read-only "preview mode" message if opened somewhere
+  without the ksu.exec bridge (e.g. a plain browser).
+
+No module.prop or workflow changes were needed -- CI's existing
+`cp -r ksu_module/. "$STAGE"/` packaging step already picks up webroot/
+automatically.
